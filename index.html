@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dolphin Finder — Web BLE</title>
+<style>
+:root{--bg:#0e1116;--card:#171c24;--line:#2a3240;--fg:#e8edf4;--dim:#8b96a5;--acc:#24cd77;--warn:#e5484d}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+.wrap{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:1.35rem;margin:.4rem 0 .2rem}
+h1 .d{color:var(--acc)}
+.sub{color:var(--dim);font-size:.85rem;margin-bottom:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
+.card h2{margin:0 0 10px;font-size:1rem;color:var(--acc)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button{background:var(--acc);border:0;color:#06281a;font-weight:600;padding:10px 16px;border-radius:8px;font-size:.95rem;cursor:pointer}
+button:hover{filter:brightness(1.08)}
+button:disabled{opacity:.4;cursor:not-allowed}
+button.danger{background:var(--warn);color:#fff}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg)}
+input[type=text],textarea,select{background:#0b0e13;border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:8px 10px;font:inherit;width:100%}
+textarea{min-height:70px;resize:vertical}
+label{font-size:.8rem;color:var(--dim);display:block;margin-bottom:4px}
+.status{padding:8px 12px;border-radius:8px;background:#0b0e13;border:1px solid var(--line);font-size:.9rem;margin-top:10px;min-height:1.4em}
+.ok{border-color:var(--acc);color:var(--acc)}
+.err{border-color:var(--warn);color:var(--warn)}
+.log{font:12px/1.6 ui-monospace,Menlo,Consolas,monospace;background:#0b0e13;border:1px solid var(--line);border-radius:8px;padding:10px;height:180px;overflow-y:auto;white-space:pre-wrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
+.kv{background:#0b0e13;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:.85rem}
+.kv b{display:block;color:var(--dim);font-weight:500;font-size:.75rem;text-transform:uppercase;letter-spacing:.05em}
+.bar{height:8px;background:#0b0e13;border-radius:4px;overflow:hidden;margin-top:6px}
+.bar>i{display:block;height:100%;background:var(--acc);width:0;transition:width .2s}
+.hidden{display:none}
+.hint{font-size:.78rem;color:var(--dim)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1><span class="d">🐬</span> Dolphin Finder <span class="d">Web</span></h1>
+<div class="sub">tag8 Eyewear Finder (iTrack protocol) — no vendor app needed. Chrome/Edge on desktop or Android required (Web Bluetooth).</div>
+
+<div class="card">
+  <div class="row">
+    <button id="btnConnect">Connect</button>
+    <button id="btnDisconnect" class="ghost" disabled>Disconnect</button>
+    <div style="flex:1"></div>
+    <label style="margin:0;width:170px"><span class="hint">Password</span>
+      <input type="text" id="password" value="Kkm12@" spellcheck="false"></label>
+  </div>
+  <div class="status" id="connStatus">Not connected</div>
+</div>
+
+<div id="controls" class="hidden">
+<div class="card">
+  <h2>Find it</h2>
+  <div class="row">
+    <button id="btnRing">🔊 Ring</button>
+    <button id="btnStop" class="ghost">⏹ Stop</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Device</h2>
+  <div class="grid">
+    <div class="kv"><b>Battery</b><span id="battery">—</span></div>
+    <div class="kv"><b>Firmware</b><span id="fw">—</span></div>
+    <div class="kv"><b>MAC</b><span id="mac">—</span></div>
+    <div class="kv"><b>Name</b><span id="devname">—</span></div>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button id="btnInfo" class="ghost">Refresh info</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Separation alert</h2>
+  <div class="hint" style="margin-bottom:8px">Armed: the tracker rings itself when your phone/computer goes out of BLE range.</div>
+  <div class="row">
+    <button id="btnArm">Arm</button>
+    <button id="btnDisarm" class="ghost">Disarm</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Custom ringtone (RTTTL)</h2>
+  <label>Preset
+    <select id="rtttlPreset">
+      <option value="Super Mario:d=4,o=5,b=140:16e6,16e6,16p,16e6,16p,16c6,16e6,16p,16g6,8p,8p,8g5,8p,8p">Super Mario</option>
+      <option value="Star Wars:d=4,o=5,b=120:8f,8f,8f,2a#,8p,8a#,8f,8f,8f,2a#,8p,8a#,8f,8f,8f,2a#,8p,8f,8d#,8d,8c6,2c,8p">Star Wars</option>
+      <option value="Nokia Tune:d=4,o=5,b=225:16e6,8d6,16f#,8g#,16c#6,8b,16d#,8e,16b,8a,16c#6,8a#,16f#,8g#,16e6,16e6,16e6,16g#6,16e6">Nokia</option>
+      <option value="Take On Me:d=4,o=5,b=160:8f#,8g#,8a#,8b,8f#,8f#,8f#,8g#,8g#,8a#,8a#,8f#,8f#,8a#,8a#,8b,8b,8f#,8f#,8b,8b">Take On Me</option>
+      <option value="custom">Custom…</option>
+    </select>
+  </label>
+  <label style="margin-top:8px">RTTTL string
+    <textarea id="rtttl" spellcheck="false">Super Mario:d=4,o=5,b=140:16e6,16e6,16p,16e6,16p,16c6,16e6,16p,16g6,8p,8p,8g5,8p,8p</textarea>
+  </label>
+  <div class="row" style="margin-top:8px">
+    <button id="btnUploadRingtone">⬆ Upload ringtone</button>
+    <span class="hint" id="rtttlInfo"></span>
+  </div>
+  <div class="bar"><i id="rtttlBar"></i></div>
+</div>
+
+<div class="card">
+  <h2>Settings</h2>
+  <div class="row">
+    <label style="flex:1"><span class="hint">Device name (≤7 chars)</span>
+      <input type="text" id="newName" maxlength="7"></label>
+    <button id="btnSetName" class="ghost">Set name</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <label style="flex:1"><span class="hint">Change password (6 chars, stored on device)</span>
+      <input type="text" id="newPwd" maxlength="6" value=""></label>
+    <button id="btnSetPwd" class="ghost">Set</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <label style="flex:1"><span class="hint">TX power (dBm, −20..4)</span>
+      <select id="txp"><option>-20</option><option>-16</option><option>-12</option><option>-8</option><option>-4</option><option>0</option><option>4</option></select></label>
+    <button id="btnSetTx" class="ghost">Set TX</button>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button id="btnBtOff" class="danger">Turn tracker BT off</button>
+    <button id="btnUnpair" class="danger">Unpair tracker</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Events</h2>
+  <div class="log" id="log"></div>
+  <div class="hint" style="margin-top:6px">0x08 = single click · 0x02 = long press (SOS) · 0x24 = low battery · 0x20 = alert stopped</div>
+</div>
+</div>
+</div>
+
+<script>
+/* ===== iTrack / tag8 BLE protocol (reverse engineered from the Dolphin Tracker app v14.9.25) ===== */
+const UUID = {
+  ITRACK_SERVICE:      0xFFF0,
+  CUSTOMER_DATA:      "0000fff4-0000-1000-8000-00805f9b34fb", // command channel
+  FW_VERSION:         "0000fff2-0000-1000-8000-00805f9b34fb",
+  MAC_ADDRESS:        "0000fff3-0000-1000-8000-00805f9b34fb",
+  STATUS_SERVICE:     0xFFE0,
+  STATUS_CHAR:       "0000ffe1-0000-1000-8000-00805f9b34fb", // notify
+  BATTERY:            "00002a19-0000-1000-8000-00805f9b34fb",
+};
+const IMMEDIATE_ALERT_SVC = 0x1802, LINK_LOSS_SVC = 0x1803, ALERT_LEVEL_CHAR = "00002a06-0000-1000-8000-00805f9b34fb";
+
+const STATUS = {0x30:"password OK",0x31:"password FAILED",0x08:"single click",0x02:"long press",
+  0x20:"alert stopped",0x21:"low RSSI report",0x24:"low battery",0x11:"music start OK",
+  0x12:"music start failed",0x13:"music start error",0x14:"music write OK"};
+
+let device=null, server=null, chCmd=null, chStatus=null, chAlert=null, chLink=null, authed=false;
+
+const $=id=>document.getElementById(id);
+function setStatus(msg,cls){const s=$("connStatus");s.textContent=msg;s.className="status "+(cls||"");}
+function log(msg){const l=$("log");const t=new Date().toLocaleTimeString();l.textContent=`[${t}] ${msg}\n`+l.textContent;l.scrollTop=0;}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const enc=s=>new TextEncoder().encode(s);
+
+async function connect(){
+  try{
+    device = await navigator.bluetooth.requestDevice({
+      filters:[{namePrefix:"tag8"},{namePrefix:"iTrack"},{namePrefix:"iTRACK"},{namePrefix:"motion"},{namePrefix:"Tag8"}],
+      optionalServices:[UUID.ITRACK_SERVICE, UUID.STATUS_SERVICE, IMMEDIATE_ALERT_SVC, LINK_LOSS_SVC, 0x180F, 0x180A]
+    });
+  }catch(e){setStatus("No device selected","err");return;}
+  device.addEventListener("gattserverdisconnected",onDisconnect);
+  setStatus("Connecting…");
+  try{
+    server = await device.gatt.connect();
+    // command channel
+    const s = await server.getPrimaryService(UUID.ITRACK_SERVICE);
+    chCmd = await s.getCharacteristic(UUID.CUSTOMER_DATA);
+    // status notifications
+    const ss = await server.getPrimaryService(UUID.STATUS_SERVICE);
+    chStatus = await ss.getCharacteristic(UUID.STATUS_CHAR);
+    await chStatus.startNotifications();
+    chStatus.addEventListener("characteristicvaluechanged",onStatus);
+    // alert characteristics
+    chAlert = await (await server.getPrimaryService(IMMEDIATE_ALERT_SVC)).getCharacteristic(ALERT_LEVEL_CHAR);
+    try{ chLink = await (await server.getPrimaryService(LINK_LOSS_SVC)).getCharacteristic(ALERT_LEVEL_CHAR); }catch(e){}
+    setStatus("Connected — authenticating…");
+    await authenticate($("password").value||"Kkm12@");
+    $("controls").classList.remove("hidden");
+    $("btnDisconnect").disabled=false;
+    $("devname").textContent=device.name||"—";
+    refreshInfo();
+  }catch(e){setStatus("Connection failed: "+e.message,"err");log("connect error: "+e);}
+}
+
+async function authenticate(pwd){
+  authed=false;
+  const utc=Math.floor(Date.now()/1000)>>>0;
+  const p=new Uint8Array(11);
+  p[0]=0x1A; // enhanced password command
+  new DataView(p.buffer).setUint32(1,utc,true); // LE32
+  p.set(enc(pwd).slice(0,6),5);
+  await chCmd.writeValue(p);
+  log("sent enhanced password (0x1A) to FFF4, awaiting 0x30…");
+  await sleep(1500);
+  if(!authed){
+    // fall back to legacy password A1 A2 A3 A4
+    await chCmd.writeValue(new Uint8Array([0xA1,0xA2,0xA3,0xA4]));
+    log("sent legacy password (A1A2A3A4)");
+    await sleep(1000);
+  }
+  if(!authed) setStatus("Connected (password not confirmed — some firmware doesn't answer; ring should still work)");
+}
+
+function onStatus(ev){
+  const v=ev.target.value;
+  if(!v||v.byteLength===0) return;
+  const d=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);
+  const code=d[0];
+  log(`FFE1 ← ${hex(d)}  ${STATUS[code]||"code 0x"+code.toString(16)}`);
+  if(code===0x30){authed=true;setStatus("Connected & authenticated ✓","ok");}
+  if(code===0x31){setStatus("Password rejected (0x31)","err");}
+}
+const hex=b=>[...b].map(x=>x.toString(16).padStart(2,"0")).join(" ");
+
+function onDisconnect(){
+  setStatus("Disconnected");
+  $("controls").classList.add("hidden");
+  $("btnDisconnect").disabled=true;
+  authed=false;
+}
+
+async function writeAlert(char,level){ if(!char){log("alert char missing");return;} await char.writeValue(new Uint8Array([level])); }
+
+async function refreshInfo(){
+  try{
+    const b=await (await (await server.getPrimaryService(0x180F)).getCharacteristic(UUID.BATTERY)).readValue();
+    $("battery").textContent=b.getUint8(0)+"%";
+  }catch(e){$("battery").textContent="n/a";}
+  try{
+    const f=await (await chCmd.service.getCharacteristic(UUID.FW_VERSION)).readValue();
+    $("fw").textContent=new TextDecoder().decode(f);
+  }catch(e){$("fw").textContent="n/a";}
+  try{
+    const m=await (await chCmd.service.getCharacteristic(UUID.MAC_ADDRESS)).readValue();
+    $("mac").textContent=[...new Uint8Array(m.buffer,m.byteOffset,m.byteLength)].map(x=>x.toString(16).padStart(2,"0")).reverse().join(":").toUpperCase();
+  }catch(e){$("mac").textContent="n/a";}
+}
+
+/* ===== RTTTL → iTrack music nodes =====
+   Node = 4 bytes: durationMs (BE16), frequencyHz (BE16)
+   Start: [0x50, nodeCountBE16, repeatCount, fileId]
+   Chunks: [0x51]+nodes, last chunk: [0x52]+nodes */
+function rtttlToNodes(rtttl){
+  rtttl=(rtttl||"").trim(); if(!rtttl) return null;
+  const parts=rtttl.split(":");
+  let header, notes;
+  if(parts.length>=3){header=parts[1];notes=parts.slice(2).join(":");}
+  else if(parts.length===2){header=parts[0];notes=parts[1];}
+  else return null;
+  let dur=4,oct=5,bpm=63;
+  for(const kv of header.split(",")){
+    const [k,v]=kv.split("=").map(s=>(s||"").trim());
+    if(v===undefined||isNaN(parseInt(v))) continue;
+    const n=parseInt(v);
+    if(k==="d"||k==="duration")dur=n;
+    else if(k==="o"||k==="octave")oct=n;
+    else if(k==="b"||k==="bpm")bpm=n;
+  }
+  const beatMs=Math.round(60000/bpm);
+  const NOTE={C:0,"C#":1,Db:1,D:2,"D#":3,Eb:3,E:4,F:5,"F#":6,Gb:6,G:7,"G#":8,Ab:8,A:9,"A#":10,Bb:10,B:11};
+  const freq=(name,octave)=>{const midi=12*(octave+1)+NOTE[name];return Math.round(440*Math.pow(2,(midi-69)/12));};
+  const nodes=[];
+  for(const raw of notes.split(",")){
+    const tok=raw.trim(); if(!tok) continue;
+    let i=0,d=dur,nn="";
+    while(i<tok.length&&/\d/.test(tok[i]))i++;
+    const dv=tok.slice(0,i); if(dv)d=parseInt(dv);
+    if(i>=tok.length) continue;
+    let c=tok[i++].toUpperCase();
+    if(c==="P"){nodes.push({ms:Math.round(beatMs*4/d),hz:0});continue;}
+    if(!/[A-G]/.test(c)) continue;
+    let acc="";
+    if(i<tok.length&&(tok[i]==="#"||tok[i]==="b"))acc=tok[i++];
+    let o=oct;
+    let on="";
+    while(i<tok.length&&/\d/.test(tok[i]))on+=tok[i++];
+    if(on)o=parseInt(on);
+    let dotted=false;
+    if(i<tok.length&&tok[i]===".")dotted=true;
+    let ms=Math.round(beatMs*4/d);
+    if(dotted)ms=Math.round(ms*1.5);
+    const name=(c+acc).replace("Ab","G#").replace("Bb","A#").replace("Cb","B").replace("Db","C#").replace("Eb","D#").replace("Fb","E").replace("Gb","F#");
+    if(!(name in NOTE)) continue;
+    nodes.push({ms:Math.min(Math.max(ms,0),65535),hz:Math.min(Math.max(freq(name,o),0),65535)});
+  }
+  return nodes.length?nodes:null;
+}
+
+async function uploadRingtone(){
+  const nodes=rtttlToNodes($("rtttl").value);
+  if(!nodes){setStatus("Invalid RTTTL","err");return;}
+  const totalMs=nodes.reduce((a,n)=>a+n.ms,0)||1;
+  let repeat=Math.floor(25000/totalMs);
+  if(30000%totalMs>totalMs/2)repeat++;
+  repeat=Math.min(Math.max(repeat,1),255);
+  $("rtttlInfo").textContent=`${nodes.length} notes, ~${(totalMs/1000).toFixed(1)}s loop, repeat=${repeat}`;
+  log(`ringtone: ${nodes.length} nodes, repeat=${repeat}, fileId=1`);
+
+  const data=new Uint8Array(nodes.length*4);
+  const dv=new DataView(data.buffer);
+  nodes.forEach((n,k)=>{dv.setUint16(k*4,n.ms,false);dv.setUint16(k*4+2,n.hz,false);});
+
+  // start: 0x50 + nodeCount BE16 + repeat + fileId; device replies 0x11 with MTU
+  const start=new Uint8Array(5);
+  start[0]=0x50;start[1]=(nodes.length>>8)&255;start[2]=nodes.length&255;start[3]=repeat;start[4]=1;
+  await chCmd.writeValue(start);
+  await sleep(1500); // wait for music-start ack
+
+  const NODE=4, HEADER=3, CMD=1;
+  const mtu=23; // default; some stacks negotiate more
+  const perChunk=Math.max(1,Math.floor((mtu-HEADER-CMD)/NODE));
+  const chunkNodes=Math.min(perChunk,4); // stay conservative
+  let sent=0, off=0;
+  while(off<nodes.length){
+    const take=Math.min(chunkNodes,nodes.length-off);
+    const last=(off+take)>=nodes.length;
+    const chunk=new Uint8Array(1+take*NODE);
+    chunk[0]=last?0x52:0x51;
+    chunk.set(data.subarray(off*NODE,(off+take)*NODE),1);
+    await chCmd.writeValue(chunk);
+    off+=take; sent++;
+    $("rtttlBar").style.width=Math.round(100*off/nodes.length)+"%";
+    await sleep(60); // pacing; device acks each chunk with 0x14 in the events log
+  }
+  log(`uploaded ${sent} chunks ✓`);
+  setStatus(`Ringtone uploaded (${nodes.length} notes, repeat ${repeat}) — press Ring to hear it`,"ok");
+}
+
+/* ===== UI wiring ===== */
+$("btnConnect").onclick=connect;
+$("btnDisconnect").onclick=()=>{if(device&&device.gatt.connected)device.gatt.disconnect();};
+$("btnRing").onclick=async()=>{await writeAlert(chAlert,0x02);log("ring → 0x02 to 2A06");};
+$("btnStop").onclick=async()=>{await writeAlert(chAlert,0x00);log("stop → 0x00 to 2A06");};
+$("btnArm").onclick=async()=>{await writeAlert(chLink,0x02);log("link-loss armed");setStatus("Separation alert armed","ok");};
+$("btnDisarm").onclick=async()=>{await writeAlert(chLink,0x00);log("link-loss disarmed");};
+$("btnInfo").onclick=refreshInfo;
+$("rtttlPreset").onchange=()=>{const v=$("rtttlPreset").value;if(v!=="custom")$("rtttl").value=v;};
+$("btnUploadRingtone").onclick=uploadRingtone;
+$("btnSetName").onclick=async()=>{
+  const n=$("newName").value.replace(/[^\x20-\x7e]/g,"").slice(0,7);
+  if(!n){setStatus("Enter a name (≤7 ASCII chars)","err");return;}
+  const b=enc(n);const p=new Uint8Array(1+b.length);
+  p[0]=0x60|b.length;p.set(b,1);
+  await chCmd.writeValue(p);log(`set name: ${n}`);$("devname").textContent=n;
+};
+$("btnSetPwd").onclick=async()=>{
+  const oldP=($("password").value||"Kkm12@").padEnd(6,"\0").slice(0,6);
+  const newP=($("newPwd").value||"").slice(0,6);
+  if(newP.length<6){setStatus("New password must be 6 chars","err");return;}
+  const p=new Uint8Array(13);
+  p[0]=0x2C;p.set(enc(oldP).slice(0,6),1);p.set(enc(newP).padEnd(6,"\0").slice(0,6),7);
+  await chCmd.writeValue(p);
+  $("password").value=newP;
+  log("password changed — remember it! (device-scoped, stored in the tag)");
+  setStatus("Password changed ✓ (saved on device)","ok");
+};
+$("btnSetTx").onclick=async()=>{
+  const t=parseInt($("txp").value);
+  await chCmd.writeValue(new Uint8Array([0x81,t&255]));
+  log(`TX power set to ${t} dBm`);
+};
+$("btnBtOff").onclick=async()=>{if(confirm("Turn tracker Bluetooth off (until button press)?")){await writeAlert(chLink,0x03);log("tracker BT off (0x03)");}};
+$("btnUnpair").onclick=async()=>{if(confirm("Unpair tracker (resets link-loss & name)?")){await writeAlert(chLink,0x04);log("unpair (0x04)");}};
+</script>
+</body>
+</html>
