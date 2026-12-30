@@ -40,6 +40,10 @@ label{font-size:.8rem;color:var(--dim);display:block;margin-bottom:4px}
 <div class="wrap">
 <h1><span class="d">🐬</span> Dolphin Finder <span class="d">Web</span></h1>
 <div class="sub">tag8 Eyewear Finder (iTrack protocol) — no vendor app needed. Chrome/Edge on desktop or Android required (Web Bluetooth).</div>
+<div id="btWarn" class="card hidden" style="border-color:var(--warn)">
+  <h2 style="color:var(--warn)">⚠️ Web Bluetooth not available</h2>
+  <div id="btWarnText" class="hint" style="font-size:.9rem"></div>
+</div>
 
 <div class="card">
   <div class="row">
@@ -128,7 +132,12 @@ label{font-size:.8rem;color:var(--dim);display:block;margin-bottom:4px}
 </div>
 
 <div class="card">
-  <h2>Events</h2>
+  <h2>Events &amp; logs</h2>
+  <div class="row" style="margin-bottom:8px">
+    <button id="btnDownloadLogs" class="ghost">⬇ Download logs</button>
+    <button id="btnClearLogs" class="ghost">Clear</button>
+    <label class="hint" style="display:flex;align-items:center;gap:4px;margin:0"><input type="checkbox" id="logRaw" checked> log BLE traffic</label>
+  </div>
   <div class="log" id="log"></div>
   <div class="hint" style="margin-top:6px">0x08 = single click · 0x02 = long press (SOS) · 0x24 = low battery · 0x20 = alert stopped</div>
 </div>
@@ -155,40 +164,124 @@ const STATUS = {0x30:"password OK",0x31:"password FAILED",0x08:"single click",0x
 let device=null, server=null, chCmd=null, chStatus=null, chAlert=null, chLink=null, authed=false;
 
 const $=id=>document.getElementById(id);
+const hex=b=>[...(b instanceof Uint8Array?b:new Uint8Array(b))].map(x=>x.toString(16).padStart(2,"0")).join(" ");
 function setStatus(msg,cls){const s=$("connStatus");s.textContent=msg;s.className="status "+(cls||"");}
-function log(msg){const l=$("log");const t=new Date().toLocaleTimeString();l.textContent=`[${t}] ${msg}\n`+l.textContent;l.scrollTop=0;}
+
+/* ===== structured logging (also kept for download) ===== */
+const logEntries=[];
+function log(msg,data){
+  const e={t:new Date().toISOString(),msg,data:data!==undefined?data:null};
+  logEntries.push(e); if(logEntries.length>5000)logEntries.shift();
+  const l=$("log");
+  const ts=new Date(e.t).toLocaleTimeString();
+  const hexStr=(data instanceof Uint8Array)?`  ${hex(data)}`:"";
+  l.textContent=`[${ts}] ${msg}${hexStr}\n`+l.textContent;
+  l.scrollTop=0;
+}
+function logBle(dir,what,bytes){
+  if(!$("logRaw").checked)return;
+  const b=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes||[]);
+  log(`BLE ${dir} ${what}`,b);
+}
+function downloadLogs(){
+  const text=logEntries.map(e=>{
+    let s=`${e.t}  ${e.msg}`;
+    if(e.data instanceof Uint8Array)s+=`  [${hex(e.data)}]`;
+    else if(e.data)s+=`  ${JSON.stringify(e.data)}`;
+    return s;
+  }).join("\n");
+  const blob=new Blob([text],{type:"text/plain"});
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download=`dolphin-finder-log-${new Date().toISOString().replace(/[:.]/g,"-")}.txt`;
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+}
+
+/* ===== Web Bluetooth availability ===== */
+async function checkBtAvailability(){
+  const warn=$("btWarn"), txt=$("btWarnText");
+  if(!window.isSecureContext){
+    warn.classList.remove("hidden");
+    txt.textContent=`This page is not in a secure context (https or localhost). Web Bluetooth requires HTTPS. Current URL: ${location.href}`;
+    return;
+  }
+  if(!("bluetooth" in navigator)){
+    warn.classList.remove("hidden");
+    const isIOS=/iPhone|iPad|iPod/i.test(navigator.userAgent);
+    txt.textContent=isIOS
+      ? "This is iOS — Safari doesn't support Web Bluetooth. Use Chrome/Edge on Android or desktop instead."
+      : "This browser doesn't support Web Bluetooth. Use Chrome, Edge or Opera (desktop or Android).";
+    $("btnConnect").disabled=true;
+    return;
+  }
+  try{
+    const ok=await navigator.bluetooth.getAvailability();
+    if(!ok){
+      warn.classList.remove("hidden");
+      txt.textContent="Bluetooth adapter reports as unavailable. Check that Bluetooth (and Location, on Android) is turned on, then reload.";
+    }
+  }catch(e){/* some browsers don't implement getAvailability */}
+  log(`browser: ${navigator.userAgent}`);
+  log(`Web Bluetooth ${navigator.bluetooth?"supported":"NOT supported"}, secure context: ${window.isSecureContext}`);
+}
+checkBtAvailability();
+
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const enc=s=>new TextEncoder().encode(s);
 
-async function connect(){
+async function pickDevice(){
+  // 1st try: only tag8/iTrack-looking names
+  const filters=[{namePrefix:"tag8"},{namePrefix:"Tag8"},{namePrefix:"iTrack"},{namePrefix:"itrack"},{namePrefix:"motion"},{namePrefix:"iTRACK"}];
   try{
-    device = await navigator.bluetooth.requestDevice({
-      filters:[{namePrefix:"tag8"},{namePrefix:"iTrack"},{namePrefix:"iTRACK"},{namePrefix:"motion"},{namePrefix:"Tag8"}],
-      optionalServices:[UUID.ITRACK_SERVICE, UUID.STATUS_SERVICE, IMMEDIATE_ALERT_SVC, LINK_LOSS_SVC, 0x180F, 0x180A]
-    });
-  }catch(e){setStatus("No device selected","err");return;}
-  device.addEventListener("gattserverdisconnected",onDisconnect);
-  setStatus("Connecting…");
+    return await navigator.bluetooth.requestDevice({filters,optionalServices:[UUID.ITRACK_SERVICE,UUID.STATUS_SERVICE,IMMEDIATE_ALERT_SVC,LINK_LOSS_SVC,0x180F,0x180A]});
+  }catch(e){
+    if(e.name!=="NotFoundError") throw e;
+    // nothing matched the name filters — offer an unfiltered scan
+    setStatus("No tag8/iTrack device matched by name. Opening the picker again with ALL BLE devices — select yours (names may be empty; try the tag8/dolphin one).");
+    log("no devices matched name filters; retrying unfiltered");
+    return await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[UUID.ITRACK_SERVICE,UUID.STATUS_SERVICE,IMMEDIATE_ALERT_SVC,LINK_LOSS_SVC,0x180F,0x180A]});
+  }
+}
+
+async function connect(){
+  let picked;
+  try{ picked=await pickDevice(); }
+  catch(e){
+    if(e.name==="NotFoundError"){ setStatus("No devices found — make sure the tracker is charged/awake and near this device, then try again.","err"); log("device picker: no devices / cancelled"); }
+    else { setStatus("Device picker error: "+e.message,"err"); log("picker error: "+e); }
+    return;
+  }
+  device=picked;
+  log(`picked device: ${device.name||"(unnamed)"} id=${device.id}`);
+  device.addEventListener("gattserverdisconnected",()=>{log("GATT disconnected");onDisconnect();});
+  setStatus("Connecting…"); log("connecting GATT…");
   try{
     server = await device.gatt.connect();
+    log("GATT connected");
     // command channel
     const s = await server.getPrimaryService(UUID.ITRACK_SERVICE);
+    log("found ITRACK service FFF0");
     chCmd = await s.getCharacteristic(UUID.CUSTOMER_DATA);
     // status notifications
     const ss = await server.getPrimaryService(UUID.STATUS_SERVICE);
     chStatus = await ss.getCharacteristic(UUID.STATUS_CHAR);
     await chStatus.startNotifications();
     chStatus.addEventListener("characteristicvaluechanged",onStatus);
+    log("subscribed to FFE1 notifications");
     // alert characteristics
     chAlert = await (await server.getPrimaryService(IMMEDIATE_ALERT_SVC)).getCharacteristic(ALERT_LEVEL_CHAR);
-    try{ chLink = await (await server.getPrimaryService(LINK_LOSS_SVC)).getCharacteristic(ALERT_LEVEL_CHAR); }catch(e){}
+    try{ chLink = await (await server.getPrimaryService(LINK_LOSS_SVC)).getCharacteristic(ALERT_LEVEL_CHAR); }catch(e){log("no link-loss service (1803)");}
     setStatus("Connected — authenticating…");
     await authenticate($("password").value||"Kkm12@");
     $("controls").classList.remove("hidden");
     $("btnDisconnect").disabled=false;
     $("devname").textContent=device.name||"—";
     refreshInfo();
-  }catch(e){setStatus("Connection failed: "+e.message,"err");log("connect error: "+e);}
+  }catch(e){
+    log("connect error: "+e);
+    setStatus("Connection failed: "+(e.message||e)+" — if the device picker never appeared, make sure this is Chrome/Edge and you tapped Connect directly (not from an app preview).","err");
+  }
 }
 
 async function authenticate(pwd){
@@ -198,12 +291,12 @@ async function authenticate(pwd){
   p[0]=0x1A; // enhanced password command
   new DataView(p.buffer).setUint32(1,utc,true); // LE32
   p.set(enc(pwd).slice(0,6),5);
-  await chCmd.writeValue(p);
+  await wCmd(p,"password-enhanced 0x1A");
   log("sent enhanced password (0x1A) to FFF4, awaiting 0x30…");
   await sleep(1500);
   if(!authed){
     // fall back to legacy password A1 A2 A3 A4
-    await chCmd.writeValue(new Uint8Array([0xA1,0xA2,0xA3,0xA4]));
+    await wCmd(new Uint8Array([0xA1,0xA2,0xA3,0xA4]),"password-legacy");
     log("sent legacy password (A1A2A3A4)");
     await sleep(1000);
   }
@@ -219,7 +312,6 @@ function onStatus(ev){
   if(code===0x30){authed=true;setStatus("Connected & authenticated ✓","ok");}
   if(code===0x31){setStatus("Password rejected (0x31)","err");}
 }
-const hex=b=>[...b].map(x=>x.toString(16).padStart(2,"0")).join(" ");
 
 function onDisconnect(){
   setStatus("Disconnected");
@@ -228,7 +320,17 @@ function onDisconnect(){
   authed=false;
 }
 
-async function writeAlert(char,level){ if(!char){log("alert char missing");return;} await char.writeValue(new Uint8Array([level])); }
+async function writeAlert(char,level){
+  if(!char){log("alert char missing");return;}
+  const bytes=new Uint8Array([level]);
+  logBle("→","2A06 write",bytes);
+  await char.writeValue(bytes);
+}
+async function wCmd(bytes,label){
+  const b=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);
+  logBle("→",`FFF4 write ${label||""}`.trim(),b);
+  await chCmd.writeValue(b);
+}
 
 async function refreshInfo(){
   try{
@@ -312,7 +414,7 @@ async function uploadRingtone(){
   // start: 0x50 + nodeCount BE16 + repeat + fileId; device replies 0x11 with MTU
   const start=new Uint8Array(5);
   start[0]=0x50;start[1]=(nodes.length>>8)&255;start[2]=nodes.length&255;start[3]=repeat;start[4]=1;
-  await chCmd.writeValue(start);
+  await wCmd(start,"music-start 0x50");
   await sleep(1500); // wait for music-start ack
 
   const NODE=4, HEADER=3, CMD=1;
@@ -326,7 +428,7 @@ async function uploadRingtone(){
     const chunk=new Uint8Array(1+take*NODE);
     chunk[0]=last?0x52:0x51;
     chunk.set(data.subarray(off*NODE,(off+take)*NODE),1);
-    await chCmd.writeValue(chunk);
+    await wCmd(chunk, (last?"0x52 last chunk":"0x51 chunk"));
     off+=take; sent++;
     $("rtttlBar").style.width=Math.round(100*off/nodes.length)+"%";
     await sleep(60); // pacing; device acks each chunk with 0x14 in the events log
@@ -337,6 +439,8 @@ async function uploadRingtone(){
 
 /* ===== UI wiring ===== */
 $("btnConnect").onclick=connect;
+$("btnDownloadLogs").onclick=downloadLogs;
+$("btnClearLogs").onclick=()=>{$("log").textContent="";logEntries.length=0;};
 $("btnDisconnect").onclick=()=>{if(device&&device.gatt.connected)device.gatt.disconnect();};
 $("btnRing").onclick=async()=>{await writeAlert(chAlert,0x02);log("ring → 0x02 to 2A06");};
 $("btnStop").onclick=async()=>{await writeAlert(chAlert,0x00);log("stop → 0x00 to 2A06");};
@@ -350,7 +454,7 @@ $("btnSetName").onclick=async()=>{
   if(!n){setStatus("Enter a name (≤7 ASCII chars)","err");return;}
   const b=enc(n);const p=new Uint8Array(1+b.length);
   p[0]=0x60|b.length;p.set(b,1);
-  await chCmd.writeValue(p);log(`set name: ${n}`);$("devname").textContent=n;
+  await wCmd(p,"set-name");log(`set name: ${n}`);$("devname").textContent=n;
 };
 $("btnSetPwd").onclick=async()=>{
   const oldP=($("password").value||"Kkm12@").padEnd(6,"\0").slice(0,6);
@@ -358,14 +462,14 @@ $("btnSetPwd").onclick=async()=>{
   if(newP.length<6){setStatus("New password must be 6 chars","err");return;}
   const p=new Uint8Array(13);
   p[0]=0x2C;p.set(enc(oldP).slice(0,6),1);p.set(enc(newP).padEnd(6,"\0").slice(0,6),7);
-  await chCmd.writeValue(p);
+  await wCmd(p,"modify-password 0x2C");
   $("password").value=newP;
   log("password changed — remember it! (device-scoped, stored in the tag)");
   setStatus("Password changed ✓ (saved on device)","ok");
 };
 $("btnSetTx").onclick=async()=>{
   const t=parseInt($("txp").value);
-  await chCmd.writeValue(new Uint8Array([0x81,t&255]));
+  await wCmd(new Uint8Array([0x81,t&255]),"tx-power 0x81");
   log(`TX power set to ${t} dBm`);
 };
 $("btnBtOff").onclick=async()=>{if(confirm("Turn tracker Bluetooth off (until button press)?")){await writeAlert(chLink,0x03);log("tracker BT off (0x03)");}};
